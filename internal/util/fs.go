@@ -16,7 +16,61 @@ type copyTask struct {
 	mode os.FileMode
 }
 
+// ekoIgnoreFile is the optional project-level exclusion file.
+const ekoIgnoreFile = ".ekoignore"
+
+// ekoIgnorePattern is one parsed line of .ekoignore.
+type ekoIgnorePattern struct {
+	glob    string
+	dirOnly bool
+}
+
+var (
+	ekoIgnoreOnce     sync.Once
+	ekoIgnorePatterns []ekoIgnorePattern
+)
+
+// loadEkoIgnore parses .ekoignore from the working directory. Blank lines and
+// lines starting with "#" are skipped, and a trailing "/" restricts a pattern
+// to directories. A missing or unreadable file yields no patterns.
+func loadEkoIgnore() {
+	data, err := os.ReadFile(ekoIgnoreFile)
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		dirOnly := strings.HasSuffix(line, "/")
+		line = strings.TrimSuffix(line, "/")
+		if line == "" {
+			continue
+		}
+		ekoIgnorePatterns = append(ekoIgnorePatterns, ekoIgnorePattern{glob: line, dirOnly: dirOnly})
+	}
+}
+
+// matchesEkoIgnore reports whether name matches a pattern from .ekoignore.
+// Patterns are matched against the base name with filepath.Match; malformed
+// patterns are skipped.
+func matchesEkoIgnore(name string, isDir bool) bool {
+	ekoIgnoreOnce.Do(loadEkoIgnore)
+	for _, p := range ekoIgnorePatterns {
+		if p.dirOnly && !isDir {
+			continue
+		}
+		if ok, err := filepath.Match(p.glob, name); err == nil && ok {
+			return true
+		}
+	}
+	return false
+}
+
 // ShouldIgnore reports whether a file or directory should be ignored by Eko.
+// Built-in paths are always ignored; an optional .ekoignore in the working
+// directory can add glob patterns on top of them.
 func ShouldIgnore(name string, isDir bool) bool {
 	if isDir {
 		switch name {
@@ -33,7 +87,7 @@ func ShouldIgnore(name string, isDir bool) bool {
 			return true
 		}
 	}
-	return false
+	return matchesEkoIgnore(name, isDir)
 }
 
 // CopyDir copies all files from src to dst concurrently, skipping ignored items.

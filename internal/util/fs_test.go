@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 )
 
@@ -230,5 +231,104 @@ func TestCopyDir_skipsEnv(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dst, "normal.txt")); err != nil {
 		t.Errorf("normal.txt should have been copied: %v", err)
+	}
+}
+
+// resetEkoIgnoreCache clears the lazily loaded .ekoignore patterns so tests
+// that change the working directory start from a clean state.
+func resetEkoIgnoreCache() {
+	ekoIgnoreOnce = sync.Once{}
+	ekoIgnorePatterns = nil
+}
+
+func TestShouldIgnore_EkoIgnore(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	resetEkoIgnoreCache()
+	t.Cleanup(resetEkoIgnoreCache)
+
+	content := "# generated files\n*.log\n\n# directories\ntmp/\ncoverage/\nvendor\n["
+	if err := os.WriteFile(".ekoignore", []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	testCases := []struct {
+		name     string
+		isDir    bool
+		expected bool
+	}{
+		{"app.log", false, true},
+		{"app.log.1", false, false},
+		{"app.txt", false, false},
+		{"tmp", true, true},
+		{"tmp", false, false},
+		{"coverage", true, true},
+		{"vendor", true, true},
+		{"vendor", false, true},
+		{"main.go", false, false},
+		{".eko", true, true},
+		{"node_modules", true, true},
+		{".git", true, true},
+	}
+
+	for _, tc := range testCases {
+		got := ShouldIgnore(tc.name, tc.isDir)
+		if got != tc.expected {
+			t.Errorf("ShouldIgnore(%q, %v) = %v; want %v", tc.name, tc.isDir, got, tc.expected)
+		}
+	}
+}
+
+func TestShouldIgnore_EkoIgnoreMissing(t *testing.T) {
+	t.Chdir(t.TempDir())
+	resetEkoIgnoreCache()
+	t.Cleanup(resetEkoIgnoreCache)
+
+	if ShouldIgnore("app.log", false) {
+		t.Error("app.log should not be ignored without a .ekoignore file")
+	}
+	if ShouldIgnore("tmp", true) {
+		t.Error("tmp/ should not be ignored without a .ekoignore file")
+	}
+	if !ShouldIgnore(".git", true) {
+		t.Error(".git should still be ignored without a .ekoignore file")
+	}
+}
+
+func TestCopyDir_respectsEkoIgnore(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+	t.Chdir(src)
+	resetEkoIgnoreCache()
+	t.Cleanup(resetEkoIgnoreCache)
+
+	if err := os.WriteFile(".ekoignore", []byte("*.log\ntmp/\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "keep.txt"), []byte("keep"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "skip.log"), []byte("skip"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(src, "tmp"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "tmp", "cached.bin"), []byte("cached"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := CopyDir(src, dst, nil); err != nil {
+		t.Fatalf("CopyDir returned error: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(dst, "keep.txt")); err != nil {
+		t.Errorf("keep.txt should have been copied: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "skip.log")); !os.IsNotExist(err) {
+		t.Error("skip.log should not be copied to dst")
+	}
+	if _, err := os.Stat(filepath.Join(dst, "tmp")); !os.IsNotExist(err) {
+		t.Error("tmp directory should not be copied to dst")
 	}
 }
