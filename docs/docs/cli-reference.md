@@ -54,6 +54,8 @@ eko init
 
 Captures the current filesystem state (excluding `.eko`, `.git`, `node_modules`, build artifacts) and stores it as a new 8-hex-character snapshot ID.
 
+Files and directories matching a pattern in an optional `.ekoignore` file in the project root are excluded as well. The file accepts one glob pattern per line, `#` comments, blank lines, and a trailing `/` to match directories only.
+
 ```bash
 # Save snapshot with default message ("snapshot")
 eko save
