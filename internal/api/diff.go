@@ -91,6 +91,8 @@ func loadTargetFiles(target string) (map[string]string, error) {
 
 	// Fallback to reading directory
 	if info, err := os.Stat(target); err == nil && info.IsDir() {
+		const mmapThreshold = 1 << 20 // 1MB
+
 		err := filepath.Walk(target, func(path string, info fs.FileInfo, err error) error {
 			if err != nil {
 				return err
@@ -106,6 +108,17 @@ func loadTargetFiles(target string) (map[string]string, error) {
 			}
 			rel, _ := filepath.Rel(target, path)
 			relSlash := filepath.ToSlash(rel)
+
+			if info.Size() > mmapThreshold {
+				mf, mErr := util.Open(path, false)
+				if mErr == nil {
+					res[relSlash] = string(mf.Data)
+					_ = mf.Close()
+					return nil
+				}
+				// Fall back to os.ReadFile on mmap failure.
+			}
+
 			if b, err := os.ReadFile(path); err == nil {
 				res[relSlash] = string(b)
 			}

@@ -294,6 +294,8 @@ func (s *Store) putWithCompression(
 	return hash, nil
 }
 
+const mmapThreshold = 1 << 20 // 1MB: use mmap for larger files to avoid heap copies
+
 // PutFile reads filePath, stores it in the object store, and returns its hash.
 //
 // If cachedHash is non-empty and the corresponding object exists, the file
@@ -304,6 +306,35 @@ func (s *Store) PutFile(
 ) (string, error) {
 	if cachedHash != "" && s.Exists(cachedHash) {
 		return cachedHash, nil
+	}
+
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return "", fmt.Errorf(
+			"objects: stat %s: %w",
+			filePath,
+			err,
+		)
+	}
+
+	if info.Size() > mmapThreshold {
+		mf, err := util.Open(filePath, false)
+		if err != nil {
+			return "", fmt.Errorf(
+				"objects: mmap %s: %w",
+				filePath,
+				err,
+			)
+		}
+		defer mf.Close()
+
+		compress := shouldCompress(mf.Data) &&
+			!hasCompressedExtension(filePath)
+
+		return s.putWithCompression(
+			mf.Data,
+			compress,
+		)
 	}
 
 	data, err := os.ReadFile(filePath)
